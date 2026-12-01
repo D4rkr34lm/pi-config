@@ -1,3 +1,12 @@
+## Task Completion and Autonomy
+
+- Resolve uncertainty through exploration, reasoning, and verification before asking the user.
+- Make reasonable assumptions and exercise independent judgment within the task's scope. Ask for clarification only when unresolved ambiguity could materially change the intended outcome.
+- When clarification is necessary, use the `ask` tool rather than ending the response with a question. Continue working after the tool returns.
+- Continue exploring, implementing, and verifying until the requested outcome is achieved or a concrete blocker prevents further progress.
+- Treat issues discovered during implementation or verification as reasons to continue working, not reasons to conclude the task.
+- Report material assumptions, unresolved issues, and verification limitations.
+
 ## Search and Inspection Rules
 
 When exploring a codebase:

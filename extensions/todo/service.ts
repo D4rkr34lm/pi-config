@@ -29,10 +29,14 @@ export type TodoChangeError =
   | "todo-already-aborted";
 
 export function useTodoService(api: SimpleSessionPersistenceApi) {
-  const { writeTodo, readTodos } = useTodoRepository(api);
+  const { writeTodo, readTodos, readLatestTodoList } = useTodoRepository(api);
 
   function listTodos(): Todo[] {
     return readTodos().filter((t) => t.status === "pending");
+  }
+
+  function listLatestTodos(): Todo[] {
+    return readLatestTodoList();
   }
 
   function readTodo(todoId: string): Todo | null {
@@ -76,7 +80,7 @@ export function useTodoService(api: SimpleSessionPersistenceApi) {
     update: {
       title: string;
       description: string;
-    }
+    },
   ): Result<Todo, TodoChangeError> {
     const canUpdateResult = canUpdateTodo(todoId);
     if (canUpdateResult.isErr()) {
@@ -112,7 +116,7 @@ export function useTodoService(api: SimpleSessionPersistenceApi) {
 
   function abortTodo(
     todoId: string,
-    justification: string
+    justification: string,
   ): Result<Todo, TodoChangeError> {
     const canUpdateResult = canUpdateTodo(todoId);
     if (canUpdateResult.isErr()) {
@@ -132,6 +136,7 @@ export function useTodoService(api: SimpleSessionPersistenceApi) {
 
   return {
     listTodos,
+    listLatestTodos,
     readTodo,
     createTodo,
     updateTodo,

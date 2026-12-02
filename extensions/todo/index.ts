@@ -1,6 +1,8 @@
-import { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import {
+  ExtensionAPI,
+  type ExtensionContext,
+} from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { useTodoService } from "./service";
 import {
   executeWriteTodo,
   WriteTodosReturnDetails,
@@ -28,6 +30,9 @@ import {
   renderCompleteTodoResult,
 } from "./rendering/complete";
 import { renderAbortTodoCall, renderAbortTodoResult } from "./rendering/abort";
+import { type Todo, useTodoService } from "./service";
+import { createLatestTodoListWidget } from "./sidebar";
+import { useSidebarService } from "../sidebar/service";
 
 const todoArgsSchema = Type.Union([
   writeTodosSchema,
@@ -49,6 +54,26 @@ export type TodoToolReturnDetails =
   | ToolActionNotFoundReturnDetails;
 
 export default function (pi: ExtensionAPI) {
+  let latestTodos: Todo[] = [];
+  const sidebarWidget = useSidebarService(pi).registerWidget({
+    id: "todo:active",
+    title: "Todos",
+    order: 10,
+    create: (_tui, theme) => createLatestTodoListWidget(latestTodos, theme),
+  });
+
+  const refreshSidebar = (ctx: Pick<ExtensionContext, "sessionManager">) => {
+    latestTodos = useTodoService({
+      appendEntry: pi.appendEntry.bind(pi),
+      getEntries: ctx.sessionManager.getBranch.bind(ctx.sessionManager),
+    }).listLatestTodos();
+    sidebarWidget.refresh();
+  };
+
+  pi.on("session_start", (_event, ctx) => refreshSidebar(ctx));
+  pi.on("session_tree", (_event, ctx) => refreshSidebar(ctx));
+  pi.on("session_shutdown", () => sidebarWidget.dispose());
+
   pi.registerTool<typeof todoArgsSchema, TodoToolReturnDetails>({
     name: "todo",
     label: "Todo",
@@ -67,7 +92,7 @@ export default function (pi: ExtensionAPI) {
           return renderAbortTodoCall(args, theme, context);
         default:
           throw new Error(
-            `No renderCall implementation for action ${(args as { action: string }).action}`
+            `No renderCall implementation for action ${(args as { action: string }).action}`,
           );
       }
     },
@@ -84,36 +109,40 @@ export default function (pi: ExtensionAPI) {
           return renderAbortTodoResult(details, theme, context);
         default:
           throw new Error(
-            `No renderResult implementation for action ${(details as { action: string }).action}`
+            `No renderResult implementation for action ${(details as { action: string }).action}`,
           );
       }
     },
-    execute: async (id, params, signal, onUpdate, ctx) => {
+    execute: async (_id, params, _signal, _onUpdate, ctx) => {
       const todoService = useTodoService({
         appendEntry: pi.appendEntry.bind(pi),
-        getEntries: ctx.sessionManager.getEntries.bind(ctx.sessionManager),
+        getEntries: ctx.sessionManager.getBranch.bind(ctx.sessionManager),
       });
+      const result = (() => {
+        switch (params.action) {
+          case "write":
+            return executeWriteTodo(params, todoService);
+          case "read":
+            return executeReadTodo(params, todoService);
+          case "complete":
+            return executeCompleteTodo(params, todoService);
+          case "abort":
+            return executeAbortTodo(params, todoService);
+          default:
+            return {
+              content: [
+                {
+                  type: "text" as const,
+                  text: `Unknown action`,
+                },
+              ],
+              details: { action: "unknown" as const, success: false as const },
+            };
+        }
+      })();
 
-      switch (params.action) {
-        case "write":
-          return executeWriteTodo(params, todoService);
-        case "read":
-          return executeReadTodo(params, todoService);
-        case "complete":
-          return executeCompleteTodo(params, todoService);
-        case "abort":
-          return executeAbortTodo(params, todoService);
-        default:
-          return {
-            content: [
-              {
-                type: "text",
-                text: `Unknown action`,
-              },
-            ],
-            details: { action: "unknown", success: false },
-          };
-      }
+      refreshSidebar(ctx);
+      return result;
     },
   });
 }

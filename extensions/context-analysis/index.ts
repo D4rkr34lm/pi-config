@@ -12,28 +12,40 @@ import {
 } from "@earendil-works/pi-ai/utils/estimate";
 import {
   convertToLlm,
+  type ContextUsage,
   type ExtensionAPI,
   type ExtensionContext,
+  type Theme,
 } from "@earendil-works/pi-coding-agent";
-import { truncateToWidth } from "@earendil-works/pi-tui";
+import {
+  truncateToWidth,
+  visibleWidth,
+  type Component,
+} from "@earendil-works/pi-tui";
 import { sum, sumBy } from "lodash-es";
 
 import { formatTokens } from "../../utils/formatting";
+import { useSidebarService } from "../sidebar/service";
 
 const CONTEXT_CATEGORIES = [
-  { category: "systemPrompt", label: "sys" },
-  { category: "tools", label: "tools" },
-  { category: "user", label: "user" },
-  { category: "agent", label: "agent" },
-  { category: "thinking", label: "think" },
-  { category: "toolCalls", label: "calls" },
-  { category: "toolResults", label: "results" },
+  { category: "systemPrompt", label: "sys", name: "system prompt" },
+  { category: "tools", label: "tools", name: "tool definitions" },
+  { category: "user", label: "user", name: "user messages" },
+  { category: "agent", label: "agent", name: "assistant replies" },
+  { category: "thinking", label: "think", name: "thinking" },
+  { category: "toolCalls", label: "calls", name: "tool calls" },
+  { category: "toolResults", label: "results", name: "tool results" },
 ] as const;
 
 const CONTEXT_WIDGET_KEY = "context-analysis";
 
 type ContextCategory = (typeof CONTEXT_CATEGORIES)[number]["category"];
 type ContextComposition = Record<ContextCategory, number>;
+
+interface ContextSnapshot {
+  composition: ContextComposition;
+  usage: ContextUsage | undefined;
+}
 
 interface ContextContribution {
   category: ContextCategory;
@@ -183,39 +195,86 @@ function formatComposition(
   return `ctx ${formatTokens(total)}: ${categories}`;
 }
 
-function updateWidget(ctx: ExtensionContext): void {
-  if (ctx.mode !== "tui") return;
-
-  const messages = convertToLlm(
-    ctx.sessionManager.buildSessionProjection().messages
-  );
-  const line = formatComposition(
-    countComposition(messages, ctx.getSystemPrompt()),
-    ctx.getContextUsage()?.tokens
-  );
-
-  ctx.ui.setWidget(
-    CONTEXT_WIDGET_KEY,
-    (_tui, theme) => ({
-      invalidate() {},
-      render(width) {
-        return [
-          truncateToWidth(theme.fg("dim", line), width, theme.fg("dim", "...")),
-        ];
-      },
-    }),
-    { placement: "belowEditor" }
-  );
+function createContextSidebar(
+  snapshot: ContextSnapshot | undefined,
+  theme: Theme
+): Component {
+  return {
+    invalidate() {},
+    render(width) {
+      if (!snapshot) return [];
+      const { composition, usage } = snapshot;
+      const estimated = usage?.tokens == null;
+      const total = usage?.tokens ?? sum(Object.values(composition));
+      const estimatePrefix = estimated ? "~" : "";
+      const window = usage?.contextWindow;
+      const count = theme.bold(`${estimatePrefix}${formatTokens(total)}`);
+      const summary = window
+        ? `${count}${theme.fg("dim", ` / ${formatTokens(window)} · `)}${theme.fg(
+            "accent",
+            `${estimatePrefix}${Math.round(usage.percent ?? (100 * total) / window)}% used`
+          )}`
+        : `${count} ${theme.fg("muted", "tokens")}`;
+      const breakdown = CONTEXT_CATEGORIES.map(({ category, name }) => {
+        const estimate = `~${formatTokens(composition[category])}`;
+        const value = theme.fg("text", estimate);
+        const labelWidth = width - visibleWidth(estimate) - 1;
+        return labelWidth > 0
+          ? `${theme.fg("muted", truncateToWidth(name, labelWidth, "…", true))} ${value}`
+          : truncateToWidth(value, width, "…");
+      });
+      return [truncateToWidth(summary, width, "…"), ...breakdown];
+    },
+  };
 }
 
 export default function (pi: ExtensionAPI) {
-  pi.on("session_start", (_event, ctx) => updateWidget(ctx));
-  pi.on("turn_start", (_event, ctx) => updateWidget(ctx));
-  pi.on("turn_end", (_event, ctx) => updateWidget(ctx));
-  pi.on("session_compact", (_event, ctx) => updateWidget(ctx));
-  pi.on("session_tree", (_event, ctx) => updateWidget(ctx));
+  let snapshot: ContextSnapshot | undefined;
+  const sidebar = useSidebarService(pi).registerWidget({
+    id: "context-analysis:usage",
+    title: "Context",
+    order: 5,
+    create: (_tui, theme) => createContextSidebar(snapshot, theme),
+  });
+
+  const updateWidget = (_event: unknown, ctx: ExtensionContext) => {
+    if (ctx.mode !== "tui") return;
+    const messages = convertToLlm(
+      ctx.sessionManager.buildSessionProjection().messages
+    );
+    snapshot = {
+      composition: countComposition(messages, ctx.getSystemPrompt()),
+      usage: ctx.getContextUsage(),
+    };
+    sidebar.refresh();
+
+    const line = formatComposition(
+      snapshot.composition,
+      snapshot.usage?.tokens
+    );
+    ctx.ui.setWidget(
+      CONTEXT_WIDGET_KEY,
+      (tui, theme) => ({
+        invalidate() {},
+        render(width) {
+          return sidebar.isVisibleAt(tui.terminal.columns)
+            ? []
+            : [truncateToWidth(theme.fg("dim", line), width, "…")];
+        },
+      }),
+      { placement: "belowEditor" }
+    );
+  };
+
+  pi.on("session_start", updateWidget);
+  pi.on("turn_start", updateWidget);
+  pi.on("turn_end", updateWidget);
+  pi.on("session_compact", updateWidget);
+  pi.on("session_tree", updateWidget);
+  pi.on("model_select", updateWidget);
 
   pi.on("session_shutdown", (_event, ctx) => {
+    sidebar.dispose();
     if (ctx.mode === "tui") {
       ctx.ui.setWidget(CONTEXT_WIDGET_KEY, undefined);
     }

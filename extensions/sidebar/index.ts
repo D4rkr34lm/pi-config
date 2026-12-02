@@ -21,6 +21,7 @@ import {
   sidebarServiceEvents,
   type SidebarWidgetReference,
   type SidebarWidgetRegistration,
+  type SidebarWidgetVisibilityRequest,
 } from "./service";
 
 const BOOTSTRAP_WIDGET_ID = "sidebar-service:bootstrap";
@@ -184,6 +185,9 @@ export default function sidebarExtension(pi: ExtensionAPI) {
   let renderedComponents = new Map<string, DisposableComponent>();
   let currentTheme: Theme | undefined;
 
+  const sidebarVisibleAt = (width: number) =>
+    registrations.size > 0 && width >= MIN_TERMINAL_WIDTH;
+
   const disposeRenderedComponents = () => {
     [...renderedComponents.values()].forEach((component) =>
       component.dispose?.()
@@ -278,8 +282,7 @@ export default function sidebarExtension(pi: ExtensionAPI) {
             shrink: 0,
             minSize: SIDEBAR_WIDTH,
             maxSize: SIDEBAR_WIDTH,
-            visible: ({ width }) =>
-              registrations.size > 0 && width >= MIN_TERMINAL_WIDTH,
+            visible: ({ width }) => sidebarVisibleAt(width),
           },
         ],
         { gap: SIDEBAR_GAP, align: "stretch" }
@@ -356,6 +359,19 @@ export default function sidebarExtension(pi: ExtensionAPI) {
     const current = registrations.get(data.id);
     if (current?.token !== data.token) return;
     rebuildSidebar();
+  });
+
+  pi.events.on(sidebarServiceEvents.visibility, (data) => {
+    if (!mounted || !isWidgetReference(data)) return;
+    const request = data as Partial<SidebarWidgetVisibilityRequest>;
+    if (
+      registrations.get(data.id)?.token === data.token &&
+      typeof request.terminalWidth === "number" &&
+      sidebarVisibleAt(request.terminalWidth) &&
+      typeof request.onVisible === "function"
+    ) {
+      request.onVisible();
+    }
   });
 
   pi.events.emit(sidebarServiceEvents.ready, undefined);

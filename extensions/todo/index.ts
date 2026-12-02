@@ -58,7 +58,7 @@ export default function (pi: ExtensionAPI) {
   const sidebarWidget = useSidebarService(pi).registerWidget({
     id: "todo:active",
     title: "Todos",
-    order: 10,
+    order: 100,
     create: (_tui, theme) => createLatestTodoListWidget(latestTodos, theme),
   });
 

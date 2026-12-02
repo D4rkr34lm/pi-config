@@ -4,11 +4,14 @@ import {
   type ExtensionContext,
   type ExtensionHandler,
   type ExtensionUIContext,
+  type ExtensionWidgetOptions,
+  type ModelSelectEvent,
   type SessionShutdownEvent,
   type SessionStartEvent,
   type Theme,
 } from "@earendil-works/pi-coding-agent";
 import {
+  Container,
   stripTerminalSequences,
   Text,
   TuiAltScreen,
@@ -16,16 +19,20 @@ import {
   type TUI,
 } from "@earendil-works/pi-tui";
 import { describe, expect, it, vi } from "vitest";
+import contextAnalysisExtension from "../context-analysis";
+import todoExtension from "../todo";
 import sidebarExtension from "./index";
 import { useSidebarService } from "./service";
 
 type SessionEvent = "session_start" | "session_shutdown";
-type SessionHandler = ExtensionHandler<
-  SessionStartEvent | SessionShutdownEvent
->;
+type TestEventPayload =
+  | SessionStartEvent
+  | SessionShutdownEvent
+  | ModelSelectEvent;
+type TestHandler = ExtensionHandler<TestEventPayload>;
 
 function extensionHarness() {
-  const handlers = new Map<SessionEvent, SessionHandler[]>();
+  const handlers = new Map<TestEventPayload["type"], TestHandler[]>();
   const commands = new Map<
     string,
     { handler: (args: string, ctx: ExtensionContext) => Promise<void> | void }
@@ -33,7 +40,9 @@ function extensionHarness() {
   const eventBus = createEventBus();
   const pi = {
     events: eventBus,
-    on(event: SessionEvent, handler: SessionHandler) {
+    appendEntry: vi.fn(),
+    registerTool: vi.fn(),
+    on(event: TestEventPayload["type"], handler: TestHandler) {
       handlers.set(event, [...(handlers.get(event) ?? []), handler]);
       return () => {
         handlers.set(
@@ -54,23 +63,21 @@ function extensionHarness() {
     },
   } as unknown as ExtensionAPI;
 
-  const emitSession = async (
-    event: SessionEvent,
-    ctx: ExtensionContext
-  ): Promise<void> => {
+  const emitEvent = async (event: TestEventPayload, ctx: ExtensionContext) => {
     await Promise.all(
-      (handlers.get(event) ?? []).map((handler) =>
-        handler(
-          event === "session_start"
-            ? ({ reason: "startup" } as SessionStartEvent)
-            : ({ reason: "quit" } as SessionShutdownEvent),
-          ctx
-        )
-      )
+      (handlers.get(event.type) ?? []).map((handler) => handler(event, ctx))
     );
   };
 
-  return { pi, commands, emitSession };
+  const emitSession = (event: SessionEvent, ctx: ExtensionContext) =>
+    emitEvent(
+      event === "session_start"
+        ? { type: event, reason: "startup" }
+        : { type: event, reason: "quit" },
+      ctx
+    );
+
+  return { pi, commands, emitSession, emitEvent };
 }
 
 function fakeTheme(): Theme {
@@ -81,7 +88,7 @@ function fakeTheme(): Theme {
   } as Theme;
 }
 
-function fullscreenTui(originalRoot: Component) {
+function fullscreenTui(originalRoot: Component, terminal = { columns: 120 }) {
   const tui = Object.create(TuiAltScreen.prototype) as TUI & {
     layoutRoot?: Component;
     currentLayout?: unknown;
@@ -89,6 +96,7 @@ function fullscreenTui(originalRoot: Component) {
   };
   Object.assign(tui, {
     mode: "fullscreen",
+    terminal,
     layoutRoot: originalRoot,
     currentLayout: undefined,
     requestRender: vi.fn(),
@@ -100,13 +108,20 @@ function fullscreenTui(originalRoot: Component) {
 }
 
 function sessionContext(tui: TUI, theme: Theme) {
+  const belowEditor = new Map<string, Component>();
   const notify = vi.fn();
   const setWidget = vi.fn(
     (
-      _key: string,
-      content: string[] | ((tui: TUI, theme: Theme) => Component) | undefined
+      key: string,
+      content: ((tui: TUI, theme: Theme) => Component) | undefined,
+      options?: ExtensionWidgetOptions
     ) => {
-      if (typeof content === "function") content(tui, theme);
+      const component = content?.(tui, theme);
+      if (component && options?.placement === "belowEditor") {
+        belowEditor.set(key, component);
+      } else {
+        belowEditor.delete(key);
+      }
     }
   );
 
@@ -117,11 +132,96 @@ function sessionContext(tui: TUI, theme: Theme) {
       ui: { setWidget, notify } as unknown as ExtensionUIContext,
     } as ExtensionContext,
     notify,
-    setWidget,
+    belowEditor,
   };
 }
 
 describe("sidebar extension", () => {
+  it("shows the full Context breakdown above Todos and falls back below the editor when hidden", async () => {
+    const { pi, commands, emitSession, emitEvent } = extensionHarness();
+    todoExtension(pi);
+    contextAnalysisExtension(pi);
+    sidebarExtension(pi);
+
+    const terminal = { columns: 120 };
+    const main = new Container();
+    const tui = fullscreenTui(main, terminal);
+    const { ctx: uiContext, belowEditor } = sessionContext(tui, fakeTheme());
+    main.addChild(new Text("Editor", 0, 0));
+    main.addChild({
+      render: (width) =>
+        [...belowEditor.values()].flatMap((widget) => widget.render(width)),
+      invalidate() {},
+    });
+    let contextWindow = 128_000;
+    const sidebar = commands.get("sidebar")!;
+    const ctx = {
+      ...uiContext,
+      sessionManager: {
+        getBranch: () => [],
+        buildSessionProjection: () => ({
+          messages: [
+            {
+              role: "user",
+              content: [
+                { type: "text", text: "A long question. ".repeat(100) },
+              ],
+            },
+          ],
+        }),
+      },
+      getSystemPrompt: () => "Help the user.",
+      getContextUsage: () => ({
+        tokens: 26_000,
+        contextWindow,
+        percent: 2_600_000 / contextWindow,
+      }),
+    } as unknown as ExtensionContext;
+    const screen = () =>
+      stripTerminalSequences(tui.render(terminal.columns).join("\n"));
+
+    try {
+      await emitSession("session_start", ctx);
+      const wideScreen = screen();
+      const breakdown = wideScreen.match(/Context[^\n]*\n(.*?)Todos/s)?.[1];
+      expect(
+        breakdown
+          ?.split("\n")
+          .map((line) => line.trim())
+          .filter(Boolean)
+      ).toEqual([
+        "26k / 128k · 20% used",
+        expect.stringMatching(/^system prompt +~[1-9]\d*$/),
+        expect.stringMatching(/^tool definitions +~\d+$/),
+        expect.stringMatching(/^user messages +~[1-9]\d*$/),
+        expect.stringMatching(/^assistant replies +~0$/),
+        expect.stringMatching(/^thinking +~0$/),
+        expect.stringMatching(/^tool calls +~0$/),
+        expect.stringMatching(/^tool results +~0$/),
+      ]);
+      expect(wideScreen).not.toContain("ctx 26k:");
+
+      terminal.columns = 108;
+      expect(screen()).toMatch(/Editor.*ctx 26k:/s);
+      expect(screen()).not.toContain("tool results");
+      terminal.columns = 109;
+      expect(screen()).toContain("tool results");
+      expect(screen()).not.toContain("ctx 26k:");
+
+      await sidebar.handler("off", ctx);
+      expect(screen()).toContain("ctx 26k:");
+      expect(screen()).not.toContain("tool results");
+
+      contextWindow = 200_000;
+      await emitEvent({ type: "model_select" } as ModelSelectEvent, ctx);
+      await sidebar.handler("on", ctx);
+      expect(screen()).toContain("26k / 200k · 13% used");
+      expect(screen()).not.toContain("ctx 26k:");
+    } finally {
+      await emitSession("session_shutdown", ctx);
+    }
+  });
+
   it("accepts registrations before the provider loads and renders a responsive sidebar", async () => {
     const { pi, emitSession } = extensionHarness();
     const service = useSidebarService(pi);

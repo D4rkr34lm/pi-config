@@ -57,6 +57,7 @@ export default function (pi: ExtensionAPI) {
 `registerWidget()` returns:
 
 - `refresh()` — disposes and recreates the widget component.
+- `isVisibleAt(terminalWidth)` — checks whether the sidebar is showing the widget. Use the full terminal width (for example, `tui.terminal.columns`) to decide whether to render a fallback elsewhere.
 - `dispose()` — unregisters the widget; safe to call repeatedly.
 
 Widget IDs should be namespaced to their owning extension. Registering the same ID again replaces the previous registration, and only the active registration's handle can refresh or remove it.

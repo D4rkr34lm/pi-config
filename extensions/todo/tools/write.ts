@@ -1,5 +1,4 @@
-import { Static } from "@earendil-works/pi-ai";
-import Type from "typebox";
+import Type, { type Static } from "typebox";
 import { hasNoValue, hasValue } from "../../../utils/type-guards";
 import { TodoService } from "../service";
 import { isEmpty } from "lodash-es";

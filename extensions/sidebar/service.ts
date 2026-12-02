@@ -20,6 +20,8 @@ export interface SidebarWidget {
 export interface SidebarWidgetHandle {
   /** Recreate the component after data captured by the factory changes. */
   refresh(): void;
+  /** Whether the sidebar is showing this widget at the full terminal width. */
+  isVisibleAt(terminalWidth: number): boolean;
   /** Remove the widget from the sidebar. Safe to call more than once. */
   dispose(): void;
 }
@@ -38,11 +40,17 @@ export interface SidebarWidgetReference {
   readonly id: string;
 }
 
+export interface SidebarWidgetVisibilityRequest extends SidebarWidgetReference {
+  readonly terminalWidth: number;
+  readonly onVisible: () => void;
+}
+
 export const sidebarServiceEvents = {
   register: REGISTER_WIDGET_EVENT,
   unregister: UNREGISTER_WIDGET_EVENT,
   refresh: REFRESH_WIDGET_EVENT,
   ready: SERVICE_READY_EVENT,
+  visibility: "sidebar-service:widget-visibility",
 } as const;
 
 /**
@@ -52,7 +60,7 @@ export const sidebarServiceEvents = {
  * if this client loads first, it republishes its widget when the provider appears.
  */
 export function useSidebarService(
-  pi: Pick<ExtensionAPI, "events">,
+  pi: Pick<ExtensionAPI, "events">
 ): SidebarService {
   return {
     registerWidget(widget) {
@@ -80,6 +88,19 @@ export function useSidebarService(
               id: registration.widget.id,
             } satisfies SidebarWidgetReference);
           }
+        },
+        isVisibleAt(terminalWidth) {
+          if (disposed) return false;
+          let visible = false;
+          pi.events.emit(sidebarServiceEvents.visibility, {
+            token,
+            id: registration.widget.id,
+            terminalWidth,
+            onVisible: () => {
+              visible = true;
+            },
+          } satisfies SidebarWidgetVisibilityRequest);
+          return visible;
         },
         dispose() {
           if (disposed) return;

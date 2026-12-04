@@ -64,10 +64,10 @@ const renderSkillsAsMarkdown = (content: string): string =>
     },
   );
 
-const removeDefaultConcisenessRule = (content: string): string =>
+const swapDefaultConcisenessRule = (content: string): string =>
   content
     .split("\n")
-    .filter((line) => line.trim() !== "- Be concise in your responses")
+    .map((line) => line.trim() === "- Be concise in your responses" ? "- Be detailed in your responses" : line)
     .join("\n");
 
 const renderSectionContentAsMarkdown = (
@@ -75,7 +75,7 @@ const renderSectionContentAsMarkdown = (
   content: string,
 ): string =>
   name === "rules"
-    ? removeDefaultConcisenessRule(content)
+    ? swapDefaultConcisenessRule(content)
     : name === "project_context"
       ? renderProjectInstructionsAsMarkdown(content)
       : name === "skills"

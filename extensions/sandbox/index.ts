@@ -78,7 +78,10 @@ async function runSandboxStartup(
       }
     } else if (sandboxResult.error === "no-sandbox-configured") {
       sandboxUi.unconfigured();
-      await selectSandboxDefinitionForWorkspace(sandboxService, pi, ctx);
+      // RPC cannot read dialog responses while session startup is in progress.
+      if (ctx.mode === "tui") {
+        await selectSandboxDefinitionForWorkspace(sandboxService, pi, ctx);
+      }
     } else {
       sandboxUi.failed(sandboxResult.error);
     }
